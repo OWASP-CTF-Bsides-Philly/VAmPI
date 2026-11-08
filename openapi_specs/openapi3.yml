@@ -176,7 +176,7 @@ paths:
         required: true
       responses:
         '200':
-          description: Sucessfully logged in user
+          description: Login result, including a generic invalid-credentials response
           content:
             application/json:
                 schema:
@@ -205,7 +205,25 @@ paths:
                     example: 'fail'
                   message:
                     type: string
-                    example: 'Password is not correct for the given username.'
+                    example: 'Invalid request body'
+        '429':
+          description: Too many failed login attempts from this client address
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                example: 60
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: 'fail'
+                  message:
+                    type: string
+                    example: 'Username or Password Incorrect!'
   /me:
     get:
         security:
@@ -383,6 +401,7 @@ paths:
               properties:
                 email:
                   type: string
+                  maxLength: 254
                   example: 'mail3@mail.com'
         required: true
       responses:

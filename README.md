@@ -50,6 +50,11 @@ For more details you can either run VAmPI and visit `http://127.0.0.1:5000/ui/` 
  - Lack of Resources & Rate Limiting
  - JWT authentication bypass via weak signing key
 
+Failed login attempts are rate limited per client address in the single-process
+container. Deployments with multiple workers need a shared rate-limit store;
+clients behind one proxy address share the same failure budget. Valid logins
+remain available during a failed-attempt cooldown.
+
 
 
  ## Run it
