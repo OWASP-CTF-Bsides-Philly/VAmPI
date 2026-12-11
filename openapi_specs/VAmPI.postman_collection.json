@@ -197,7 +197,7 @@
 			"response": []
 		},
 		{
-			"name": "Retrieves all details for all users (debug)",
+			"name": "Retrieves basic details for all users (debug)",
 			"event": [
 				{
 					"listen": "test",
@@ -230,7 +230,7 @@
 						"_debug"
 					]
 				},
-				"description": "Displays all details for all users"
+				"description": "Displays usernames and email addresses without sensitive account fields"
 			},
 			"response": []
 		},

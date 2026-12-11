@@ -1,12 +1,61 @@
-import re
 import jsonschema
 import jwt
+from collections import OrderedDict, deque
+from string import ascii_letters, digits
+from threading import Lock
+from time import monotonic
 
 from config import db, vuln_app
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
 from app import vuln
+
+FAILED_LOGIN_LIMIT = 5
+FAILED_LOGIN_WINDOW_SECONDS = 60
+FAILED_LOGIN_MAX_CLIENTS = 10000
+failed_logins = OrderedDict()
+failed_logins_lock = Lock()
+
+
+def failed_login_throttled():
+    key = request.remote_addr
+    now = monotonic()
+    with failed_logins_lock:
+        attempts = failed_logins.get(key)
+        if attempts is None:
+            if len(failed_logins) >= FAILED_LOGIN_MAX_CLIENTS:
+                failed_logins.popitem(last=False)
+            attempts = deque(maxlen=FAILED_LOGIN_LIMIT + 1)
+            failed_logins[key] = attempts
+        else:
+            failed_logins.move_to_end(key)
+        while attempts and now - attempts[0] >= FAILED_LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        attempts.append(now)
+        return len(attempts) > FAILED_LOGIN_LIMIT
+
+
+def valid_email(value):
+    if not isinstance(value, str) or len(value) > 254:
+        return False
+    local, separator, domain = value.partition('@')
+    if not separator or '@' in domain or not local or len(local) > 64:
+        return False
+    letters_and_digits = ascii_letters + digits
+    if local[0] not in letters_and_digits or local[-1] not in letters_and_digits:
+        return False
+    if '..' in local or any(char not in letters_and_digits + '._+-' for char in local):
+        return False
+    labels = domain.split('.')
+    if len(labels) < 2 or len(labels[-1]) < 2:
+        return False
+    for label in labels:
+        if not label or len(label) > 63 or label[0] not in letters_and_digits or label[-1] not in letters_and_digits:
+            return False
+        if any(char not in letters_and_digits + '-' for char in label):
+            return False
+    return all(char in ascii_letters for char in labels[-1])
 
 
 def error_message_helper(msg):
@@ -22,7 +71,7 @@ def get_all_users():
 
 
 def debug():
-    return_value = jsonify({'users': User.get_all_users_debug()})
+    return_value = jsonify({'users': User.get_all_users()})
     return return_value
 
 def me():
@@ -43,8 +92,9 @@ def me():
         
 
 def get_by_username(username):
-    if User.get_user(username):
-        return Response(str(User.get_user(username)), 200, mimetype="application/json")
+    user = User.get_user(username)
+    if user:
+        return jsonify(user.json())
     else:
         return Response(error_message_helper("User not found"), 404, mimetype="application/json")
 
@@ -57,16 +107,8 @@ def register_user():
         try:
             # validate the data are in the correct form
             jsonschema.validate(request_data, register_user_schema)
-            if vuln and 'admin' in request_data:  # User is possible to define if she/he wants to be an admin !!
-                if request_data['admin']:
-                    admin = True
-                else:
-                    admin = False
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'], admin=admin)
-            else:
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'])
+            user = User(username=request_data['username'], password=request_data['password'],
+                        email=request_data['email'])
             db.session.add(user)
             db.session.commit()
 
@@ -98,16 +140,11 @@ def login_user():
                 'auth_token': auth_token
             }
             return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        if vuln:  # Password Enumeration
-            if user and request_data.get('password') != user.password:
-                return Response(error_message_helper("Password is not correct for the given username."), 200,
-                                mimetype="application/json")
-            elif not user:  # User enumeration
-                return Response(error_message_helper("Username does not exist"), 200, mimetype="application/json")
-        else:
-            if (user and request_data.get('password') != user.password) or (not user):
-                return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                                mimetype="application/json")
+        failure = error_message_helper("Username or Password Incorrect!")
+        if failed_login_throttled():
+            return Response(failure, 429, mimetype="application/json",
+                            headers={'Retry-After': str(FAILED_LOGIN_WINDOW_SECONDS)})
+        return Response(failure, 200, mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
         return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     except:
@@ -140,40 +177,20 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
+        if valid_email(request_data.get('email')):
+            user.email = request_data.get('email')
+            db.session.commit()
+            responseObject = {
+                'status': 'success',
+                'data': {
+                    'username': user.username,
+                    'email': user.email
                 }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            }
+            return Response(json.dumps(responseObject), 204, mimetype="application/json")
         else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            return Response(error_message_helper("Please Provide a valid email address."), 400,
+                            mimetype="application/json")
 
 
 def update_password(username):
@@ -183,17 +200,14 @@ def update_password(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         if request_data.get('password'):
-            if vuln:  # Unauthorized update of password of another user
-                user = User.query.filter_by(username=username).first()
-                if user:
-                    user.password = request_data.get('password')
-                    db.session.commit()
-                else:
-                    return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
-            else:
-                user = User.query.filter_by(username=resp['sub']).first()
-                user.password = request_data.get('password')
-                db.session.commit()
+            if username != resp['sub']:
+                return Response(error_message_helper("Not authorized for this user"), 403,
+                                mimetype="application/json")
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
+            user.password = request_data.get('password')
+            db.session.commit()
             responseObject = {
                 'status': 'success',
                 'Password': 'Updated.'

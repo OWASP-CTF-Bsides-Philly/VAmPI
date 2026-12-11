@@ -25,7 +25,7 @@ A quick rundown of the actions included can be seen in the following table:
 |     GET    |               /               |                     VAmPI home                     |
 |     GET    |               /me             |           Displays the user that is logged in       |
 |     GET    |           /users/v1           |      Displays all users with basic information     |
-|     GET    |        /users/v1/_debug       |         Displays all details for all users         |
+|     GET    |        /users/v1/_debug       |      Displays basic details for all users          |
 |    POST    |       /users/v1/register      |                  Register new user                 |
 |    POST    |        /users/v1/login        |                   Login to VAmPI                   |
 |     GET    |      /users/v1/{username}     |              Displays user by username             |
@@ -44,11 +44,16 @@ For more details you can either run VAmPI and visit `http://127.0.0.1:5000/ui/` 
  - Unauthorized Password Change
  - Broken Object Level Authorization
  - Mass Assignment
- - Excessive Data Exposure through debug endpoint
+ - Excessive Data Exposure through debug endpoint (sanitized in this fork)
  - User and Password Enumeration
  - RegexDOS (Denial of Service)
  - Lack of Resources & Rate Limiting
  - JWT authentication bypass via weak signing key
+
+Failed login attempts are rate limited per client address in the single-process
+container. Deployments with multiple workers need a shared rate-limit store;
+clients behind one proxy address share the same failure budget. Valid logins
+remain available during a failed-attempt cooldown.
 
 
 
@@ -88,6 +93,10 @@ If you would like to alter the timeout of the token created after login or if yo
      - One nice feature to running it this way is you can startup a 2nd container with `vulnerable=1` on a different port and flip easily between the two.
 
    - In the Dockerfile you will find two environment variables being set, the `ENV vulnerable=1` and the `ENV tokentimetolive=60`. Feel free to change it before running the docker build command.
+
+Set `VAMPI_SECRET_KEY` to a long random value if login tokens must remain valid
+across app restarts or multiple workers. Without it, the app generates a new
+signing key at startup and existing tokens expire on restart.
 
 
 ## Frequently asked questions

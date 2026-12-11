@@ -2,9 +2,8 @@ from config import vuln_app
 import os
 
 '''
- Decide if you want to server a vulnerable version or not!
- DO NOTE: some functionalities will still be vulnerable even if the value is set to 0
-          as it is a matter of bad practice. Such an example is the debug endpoint.
+ Decide if you want to serve a vulnerable version or not!
+ DO NOTE: some functionalities may remain vulnerable even if the value is set to 0.
 '''
 vuln = int(os.getenv('vulnerable', 1))
 # vuln=1
